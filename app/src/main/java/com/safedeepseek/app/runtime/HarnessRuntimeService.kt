@@ -212,7 +212,7 @@ class HarnessRuntimeService : Service() {
                 "DeepSeek Harness Runtime",
                 NotificationManager.IMPORTANCE_LOW
             )
-            getSystemService(NotificationManager.class)?.createNotificationChannel(ch)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
     }
 
