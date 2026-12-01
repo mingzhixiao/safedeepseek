@@ -24,6 +24,12 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
+      - name: Install QEMU user-static for arm64 rootfs build
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+
+      - name: Build & bundle arm64 Linux + DeepSeek Harness rootfs
+        run: bash scripts/build_rootfs_arm64.sh
+
       - name: Bundle arm64 PRoot binaries
         run: python3 scripts/fetch_proot_arm64.py
 

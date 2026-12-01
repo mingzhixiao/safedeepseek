@@ -9,7 +9,6 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -24,7 +23,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.safedeepseek.app.gateway.EnvHarnessManager
 import com.safedeepseek.app.runtime.EnginePhase
 import com.safedeepseek.app.runtime.HarnessRuntimeService
-import com.safedeepseek.app.runtime.ProotPaths
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -36,6 +34,12 @@ fun HarnessScreen() {
 
     LaunchedEffect(Unit) {
         HarnessRuntimeService.refreshInitialState(context)
+    }
+
+    LaunchedEffect(runtimeStatus.webUrl) {
+        if (runtimeStatus.phase == EnginePhase.RUNNING) {
+            webViewRef?.loadUrl(runtimeStatus.webUrl)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -63,7 +67,7 @@ fun HarnessScreen() {
                         )
                     }
                     if (runtimeStatus.phase == EnginePhase.RUNNING) {
-                        IconButton(onClick = { webViewRef?.reload() }) {
+                        IconButton(onClick = { webViewRef?.loadUrl(runtimeStatus.webUrl) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Reload")
                         }
                     }
@@ -71,22 +75,17 @@ fun HarnessScreen() {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (runtimeStatus.phase) {
-                        EnginePhase.NOT_INSTALLED, EnginePhase.ERROR -> {
-                            Button(onClick = { HarnessRuntimeService.installLinux(context) }) {
-                                Icon(Icons.Default.Download, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Bootstrap Linux")
-                            }
-                        }
-                        EnginePhase.INSTALLING -> {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                        }
-                        EnginePhase.STOPPED -> {
+                        EnginePhase.NOT_INSTALLED, EnginePhase.STOPPED, EnginePhase.ERROR -> {
                             Button(onClick = { HarnessRuntimeService.startHarness(context) }) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Start Harness")
                             }
+                        }
+                        EnginePhase.INSTALLING -> {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Extracting built-in Linux...", style = MaterialTheme.typography.bodySmall)
                         }
                         EnginePhase.RUNNING -> {
                             Button(
@@ -128,7 +127,7 @@ fun HarnessScreen() {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         webViewClient = WebViewClient()
-                        loadUrl(ProotPaths.HARNESS_URL)
+                        loadUrl(runtimeStatus.webUrl)
                         webViewRef = this
                     }
                 }
@@ -141,7 +140,7 @@ fun HarnessScreen() {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Start the PRoot Linux + DeepSeek Harness runtime above to open the local Web UI (${ProotPaths.HARNESS_URL}).\n\n" +
+                    text = "Tap \"Start Harness\" to extract and launch the built-in Alpine Linux + DeepSeek Harness (`dsh web`) offline.\n\n" +
                         "The 2FA Gateway injects `.env.harness` and `HARNESS_2FA_RULES.md` directly into `/root/workspace`.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

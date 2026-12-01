@@ -51,6 +51,10 @@ android {
             useLegacyPackaging = true
         }
     }
+
+    androidResources {
+        noCompress += "gz"
+    }
 }
 
 dependencies {

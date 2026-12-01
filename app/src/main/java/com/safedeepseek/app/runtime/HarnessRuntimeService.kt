@@ -31,7 +31,8 @@ enum class EnginePhase {
 data class RuntimeStatus(
     val phase: EnginePhase = EnginePhase.NOT_INSTALLED,
     val prootAvailable: Boolean = false,
-    val message: String = "Linux environment not initialized",
+    val message: String = "Extracting built-in Linux environment...",
+    val webUrl: String = ProotPaths.HARNESS_URL,
     val logs: List<String> = emptyList()
 )
 
@@ -40,9 +41,10 @@ class HarnessRuntimeService : Service() {
     companion object {
         private const val CHANNEL_ID = "safedeepseek_harness_runtime"
         private const val NOTIFICATION_ID = 1002
-        private const val ACTION_INSTALL = "com.safedeepseek.app.runtime.INSTALL"
         private const val ACTION_START = "com.safedeepseek.app.runtime.START"
         private const val ACTION_STOP = "com.safedeepseek.app.runtime.STOP"
+
+        private val DSH_URL_REGEX = Regex("""dsh web:\s*(http://127\.0\.0\.1:\d+/\?token=[\w-]+)""")
 
         private val _status = MutableStateFlow(RuntimeStatus())
         val status: StateFlow<RuntimeStatus> = _status.asStateFlow()
@@ -54,19 +56,16 @@ class HarnessRuntimeService : Service() {
                 prootAvailable = prootOk,
                 phase = when {
                     _status.value.phase == EnginePhase.RUNNING -> EnginePhase.RUNNING
+                    _status.value.phase == EnginePhase.INSTALLING -> EnginePhase.INSTALLING
                     installed -> EnginePhase.STOPPED
                     else -> EnginePhase.NOT_INSTALLED
                 },
                 message = when {
-                    !prootOk -> "libproot.so missing (bundle in jniLibs/arm64-v8a)"
-                    installed -> "Linux rootfs ready"
-                    else -> "Tap Bootstrap Linux to install Alpine + DeepSeek Harness"
+                    !prootOk -> "libproot.so missing in nativeLibraryDir"
+                    installed -> "Built-in Linux & DeepSeek Harness ready"
+                    else -> "Ready to extract built-in Linux & DeepSeek Harness"
                 }
             )
-        }
-
-        fun installLinux(context: Context) {
-            dispatch(context, ACTION_INSTALL)
         }
 
         fun startHarness(context: Context) {
@@ -101,13 +100,9 @@ class HarnessRuntimeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_INSTALL -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Bootstrapping Linux environment..."))
-                scope.launch { doInstall() }
-            }
-            ACTION_START -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Running DeepSeek Harness (127.0.0.1:3080)"))
-                scope.launch { doStartHarness() }
+            ACTION_START, null -> {
+                startForeground(NOTIFICATION_ID, buildNotification("Starting built-in DeepSeek Harness..."))
+                scope.launch { doEnsureAndStartHarness() }
             }
             ACTION_STOP -> {
                 stopProcess()
@@ -126,28 +121,7 @@ class HarnessRuntimeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun doInstall() {
-        updateStatus(EnginePhase.INSTALLING, "Installing Alpine Linux rootfs...")
-        try {
-            LinuxBootstrap.installRootfs(this) { appendLog(it) }
-            if (ProotPaths.prootBinary(this) != null) {
-                appendLog("Running /root/setup-dsh.sh inside PRoot...")
-                val code = LinuxBootstrap.runInProot(this, "/root/setup-dsh.sh") { appendLog(it) }
-                appendLog("setup-dsh.sh exited with code $code")
-            } else {
-                appendLog("WARNING: libproot.so not bundled yet; rootfs extracted, skipping PRoot setup.")
-            }
-            updateStatus(EnginePhase.STOPPED, "Linux & DeepSeek Harness ready")
-        } catch (e: Exception) {
-            appendLog("Install error: ${e.message}")
-            updateStatus(EnginePhase.ERROR, "Install failed: ${e.message}")
-        } finally {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
-    }
-
-    private fun doStartHarness() {
+    private fun doEnsureAndStartHarness() {
         val proot = ProotPaths.prootBinary(this)
         if (proot == null) {
             updateStatus(EnginePhase.ERROR, "libproot.so missing in nativeLibraryDir")
@@ -155,15 +129,23 @@ class HarnessRuntimeService : Service() {
             stopSelf()
             return
         }
+
+        // Auto-extract bundled rootfs on first run (zero network download)
         if (!ProotPaths.isRootfsInstalled(this)) {
-            updateStatus(EnginePhase.NOT_INSTALLED, "Install Linux rootfs first")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
+            updateStatus(EnginePhase.INSTALLING, "Extracting built-in Linux + DeepSeek Harness...")
+            try {
+                LinuxBootstrap.installRootfs(this) { appendLog(it) }
+            } catch (e: Exception) {
+                appendLog("Extract error: ${e.message}")
+                updateStatus(EnginePhase.ERROR, "Extract failed: ${e.message}")
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
         }
 
         stopProcess()
-        updateStatus(EnginePhase.RUNNING, "DeepSeek Harness listening on ${ProotPaths.HARNESS_URL}")
+        updateStatus(EnginePhase.RUNNING, "Starting dsh web on 127.0.0.1:${ProotPaths.HARNESS_PORT}...")
 
         try {
             val pb = ProotCommandBuilder.build(
@@ -179,7 +161,17 @@ class HarnessRuntimeService : Service() {
             val proc = pb.start()
             harnessProcess = proc
             proc.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { appendLog("[dsh] $it") }
+                lines.forEach { line ->
+                    appendLog("[dsh] $line")
+                    val match = DSH_URL_REGEX.find(line)
+                    if (match != null) {
+                        val tokenizedUrl = match.groupValues[1]
+                        _status.value = _status.value.copy(
+                            webUrl = tokenizedUrl,
+                            message = "DeepSeek Harness online"
+                        )
+                    }
+                }
             }
             val code = proc.waitFor()
             appendLog("DeepSeek Harness exited ($code)")
@@ -220,7 +212,7 @@ class HarnessRuntimeService : Service() {
                 "DeepSeek Harness Runtime",
                 NotificationManager.IMPORTANCE_LOW
             )
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
+            getSystemService(NotificationManager.class)?.createNotificationChannel(ch)
         }
     }
 

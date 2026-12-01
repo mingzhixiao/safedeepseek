@@ -7,18 +7,17 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Paths
 
 /**
- * Bootstraps a minimal ARM64 Alpine Linux rootfs + Node.js + DeepSeek Harness inside app filesDir.
+ * Extracts the pre-built ARM64 Alpine Linux + Node.js + @deepseek-ai/dsh rootfs
+ * bundled inside `assets/linux-rootfs.tar.gz` at APK build time.
  */
 object LinuxBootstrap {
 
-    private const val ALPINE_ROOTFS_URL =
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.3-aarch64.tar.gz"
+    private const val BUNDLED_ASSET = "linux-rootfs.tar.gz"
 
     fun installRootfs(context: Context, onLog: (String) -> Unit): Boolean {
         val rootfs = ProotPaths.rootfsDir(context)
@@ -26,40 +25,15 @@ object LinuxBootstrap {
         rootfs.mkdirs()
         tmpDir.mkdirs()
 
-        val archive = File(tmpDir, "alpine-minirootfs.tar.gz")
-        onLog("Downloading Alpine Linux ARM64 rootfs...")
-        downloadFile(ALPINE_ROOTFS_URL, archive)
-
-        onLog("Extracting rootfs to ${rootfs.absolutePath}...")
-        extractTarGz(archive, rootfs)
-        archive.delete()
-
-        configureGuest(rootfs)
-        onLog("Rootfs installed. Ready to bootstrap DeepSeek Harness.")
+        onLog("Extracting built-in Linux + DeepSeek Harness from APK assets...")
+        context.assets.open(BUNDLED_ASSET).use { assetStream ->
+            extractTarGzStream(assetStream, rootfs)
+        }
+        File(rootfs, "root/workspace").mkdirs()
+        File(rootfs, "var/lib/dsh-app/empty").mkdirs()
+        File(rootfs, "var/lib/dsh-app/shm").mkdirs()
+        onLog("Built-in Linux & DeepSeek Harness extracted and ready.")
         return true
-    }
-
-    private fun configureGuest(rootfs: File) {
-        val etc = File(rootfs, "etc")
-        etc.mkdirs()
-        File(etc, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
-
-        val workspace = File(rootfs, "root/workspace")
-        workspace.mkdirs()
-
-        // Helper script to install Node.js, CLI tools (ssh/mysql/redis), and DeepSeek Harness
-        val setupScript = File(rootfs, "root/setup-dsh.sh")
-        setupScript.writeText(
-            """
-            #!/bin/sh
-            set -e
-            apk update
-            apk add --no-cache nodejs npm git openssh-client mysql-client redis bash curl
-            npm install -g @deepseek-ai/harness || true
-            echo "DeepSeek Harness setup complete."
-            """.trimIndent() + "\n"
-        )
-        setupScript.setExecutable(true)
     }
 
     fun runInProot(
@@ -85,28 +59,21 @@ object LinuxBootstrap {
         return process.waitFor()
     }
 
-    private fun downloadFile(urlStr: String, dest: File) {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 30000
-            instanceFollowRedirects = true
-        }
-        conn.inputStream.use { input ->
-            FileOutputStream(dest).use { output ->
-                input.copyTo(output)
-            }
-        }
-        conn.disconnect()
-    }
-
-    private fun extractTarGz(tarGz: File, destDir: File) {
+    private fun extractTarGzStream(rawStream: InputStream, destDir: File) {
         val destCanonical = destDir.canonicalPath
+        val deferredHardLinks = mutableListOf<Pair<File, File>>()
+
         TarArchiveInputStream(
-            GzipCompressorInputStream(BufferedInputStream(tarGz.inputStream()))
+            GzipCompressorInputStream(BufferedInputStream(rawStream, 65536))
         ).use { tar ->
             var entry: TarArchiveEntry? = tar.nextEntry
             while (entry != null) {
-                val outFile = File(destDir, entry.name)
+                val cleanName = entry.name.removePrefix("./")
+                if (cleanName.isEmpty() || cleanName == ".") {
+                    entry = tar.nextEntry
+                    continue
+                }
+                val outFile = File(destDir, cleanName)
                 if (!outFile.canonicalPath.startsWith(destCanonical)) {
                     throw SecurityException("Blocked zip-slip entry: ${entry.name}")
                 }
@@ -119,6 +86,11 @@ object LinuxBootstrap {
                             Files.createSymbolicLink(outFile.toPath(), Paths.get(entry.linkName))
                         }
                     }
+                    entry.isLink -> {
+                        val targetName = entry.linkName.removePrefix("./")
+                        val targetFile = File(destDir, targetName)
+                        deferredHardLinks.add(outFile to targetFile)
+                    }
                     else -> {
                         outFile.parentFile?.mkdirs()
                         FileOutputStream(outFile).use { tar.copyTo(it) }
@@ -128,6 +100,21 @@ object LinuxBootstrap {
                     }
                 }
                 entry = tar.nextEntry
+            }
+        }
+
+        // Resolve hardlinks (copy fallback if link fails on Android FUSE)
+        for ((linkFile, targetFile) in deferredHardLinks) {
+            if (!targetFile.exists()) continue
+            linkFile.parentFile?.mkdirs()
+            runCatching {
+                Files.deleteIfExists(linkFile.toPath())
+                Files.createLink(linkFile.toPath(), targetFile.toPath())
+            }.onFailure {
+                targetFile.copyTo(linkFile, overwrite = true)
+                if (targetFile.canExecute()) {
+                    linkFile.setExecutable(true, false)
+                }
             }
         }
     }
