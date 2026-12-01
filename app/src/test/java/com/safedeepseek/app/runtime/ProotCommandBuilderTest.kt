@@ -23,7 +23,11 @@ class ProotCommandBuilderTest {
             assertTrue(cmd.contains("--rootfs=${rootfs.absolutePath}"))
             assertTrue(cmd.contains("/usr/bin/env"))
             assertTrue(cmd.contains("-i"))
-            assertEquals(setOf("PROOT_TMP_DIR", "PROOT_NO_SECCOMP"), pb.environment().keys)
+            assertEquals(
+                setOf("PROOT_TMP_DIR", "PROOT_NO_SECCOMP", "LD_LIBRARY_PATH"),
+                pb.environment().keys
+            )
+            assertEquals("/data/app/lib/arm64", pb.environment()["LD_LIBRARY_PATH"])
         } finally {
             rootfs.deleteRecursively()
             tmp.deleteRecursively()
