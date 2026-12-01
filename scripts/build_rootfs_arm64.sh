@@ -12,7 +12,8 @@ docker run --rm --platform linux/arm64 \
     set -e
     apk update
     apk add --no-cache nodejs npm git openssh-client mysql-client redis bash curl python3 ca-certificates
-    npm install -g @deepseek-ai/dsh --no-audit --no-fund
+    npm install -g @deepseek-ai/dsh@0.2.2-rc.5 --no-audit --no-fund
+    which dsh
     npm cache clean --force
     rm -rf /var/cache/apk/* /root/.npm /tmp/*
     printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > /etc/resolv.conf
